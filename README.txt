@@ -1,9 +1,11 @@
-BETA — Android ilova (APK) loyihasi
+BETA 1.2
 
-GitHub'da APK qurish:
-1. github.com da yangi repo oching (masalan: beta-app).
-2. Shu papkadagi BARCHA fayllarni repoga yuklang (.github papkasi ham!).
-3. Repoda "Actions" bo'limiga kiring -> "Build APK" ishlaydi (3-6 daqiqa).
-4. Tugagach, ishga tushirilgan qurilishni oching -> pastda "Artifacts" -> BETA-apk ni yuklab oling.
-5. Zip ichidagi app-debug.apk ni telefonga o'tkazing va o'rnating
-   (Sozlamalar -> "Noma'lum manbalardan o'rnatishga ruxsat").
+KALITLARNI GITHUB SECRETS'GA QO'SHISH (telefonda yozish shart emas):
+Repo -> Settings -> Secrets and variables -> Actions -> New repository secret
+  ELEVEN_KEY    = ElevenLabs kaliti
+  ELEVEN_VOICE  = Voice ID (ixtiyoriy)
+  GEMINI_KEY    = Gemini kaliti (ixtiyoriy)
+Keyin Actions -> Build APK -> Run workflow.
+Repo PRIVATE bo'lsin, APK'ni boshqalarga bermang (kalit APK ichida bo'ladi).
+
+Fayllar: barcha fayllar (.github va app/beta-debug.keystore bilan) repoga yuklanadi.

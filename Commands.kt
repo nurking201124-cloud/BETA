@@ -10,7 +10,12 @@ import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
+import android.location.Geocoder
+import android.location.LocationManager
 import android.os.Handler
+import android.provider.AlarmClock
+import android.provider.Settings
+import android.telecom.TelecomManager
 import android.os.Looper
 import android.provider.ContactsContract
 import org.json.JSONArray
@@ -20,7 +25,9 @@ import java.net.URL
 import java.util.Calendar
 
 /** Buyruqlarni tushunish va bajarish. say() — javobni aytadi/ko'rsatadi. */
-class Commands(private val ctx: Context, private val say: (String) -> Unit) {
+class Commands(private val ctx: Context, private val sayRaw: (String) -> Unit) {
+    private var lastSaid = ""
+    private fun say(m: String) { lastSaid = m; sayRaw(m) }
     private val prefs = ctx.getSharedPreferences("beta", 0)
     private val h = Handler(Looper.getMainLooper())
     private var pending: String? = null
@@ -38,7 +45,11 @@ class Commands(private val ctx: Context, private val say: (String) -> Unit) {
 
     private val STOP = setOf("qo'ng'iroq", "qongiroq", "qo'ngiroq", "qil", "qilib", "qilgin", "qiling", "ber", "telefon", "telegram", "telegramga", "telegramda",
         "telegramdan", "kir", "kirib", "kiring", "yoz", "yozib", "yozgin", "ga", "da", "ni", "orqali", "menga", "iltimos", "bilan", "hozir", "chaqir", "call",
-        "позвони", "och", "ochib", "ochgin", "va", "u", "bor", "boring", "ilovasiga", "ilovasi", "akkauntiga", "hisobiga", "profiliga")
+        "позвони", "och", "ochib", "ochgin", "va", "u", "bor", "boring", "ilovasiga", "ilovasi", "akkauntiga", "hisobiga", "profiliga",
+        "shu", "insonga", "odamga", "kishiga", "shunga", "unga", "bu", "ismli", "nomli", "kontaktga", "raqamga")
+    private val STEMS = listOf("telegram", "telegrm", "qo'ng'ir", "qong'ir", "qongir", "qo'ngir", "qilib", "qilgin", "qiling", "qilsin", "qilaver", "chaqir",
+        "yozib", "yozgin", "yozsin", "kirib", "kiring", "kirgin", "kirsin", "kiraver", "ochib", "ochgin", "ochsin", "ochaver", "iltimos")
+    private fun isStop(t: String) = t in STOP || STEMS.any { t.startsWith(it) }
 
     private fun norm(s: String) = s.lowercase().replace(Regex("[ʻʼ’‘`´]"), "'").replace(Regex("[?!.,;:]"), " ").replace(Regex("\\s+"), " ").trim()
     private fun toks(q: String) = q.split(" ").filter { it.isNotEmpty() }
@@ -67,6 +78,16 @@ class Commands(private val ctx: Context, private val say: (String) -> Unit) {
         // 3. Ovoz balandligi
         if (has(q, "ovozni") && has(q, "ko'tar", "oshir", "baland", "kuchaytir")) { vol(true); return }
         if (has(q, "ovozni") && has(q, "pasaytir", "kamaytir", "past", "sekin")) { vol(false); return }
+        // 3b. Yangi funksiyalar
+        if (has(q, "qayta ayt", "yana ayt", "takrorla", "nima dedin")) { say(if (lastSaid.isEmpty()) "Hali hech narsa demadim." else lastSaid); return }
+        if (has(q, "budilnik", "uyg'ot", "будильник") && !has(q, "keyin", "taymer", "bekor")) { alarm(q); return }
+        if (has(q, "wifi", "wi-fi", "vayfay", "internet sozlama")) { say("Wi-Fi sozlamalari ochilmoqda."); later(800) { go(Intent(Settings.ACTION_WIFI_SETTINGS)) }; return }
+        if (has(q, "bluetooth", "blyutuz", "bluetuz")) { say("Bluetooth sozlamalari ochilmoqda."); later(800) { go(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }; return }
+        if (has(q, "samolyot rejimi", "parvoz rejimi")) { say("Samolyot rejimi sozlamalari ochilmoqda."); later(800) { go(Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)) }; return }
+        if (has(q, "skrinshot", "ekran rasmi", "ekranni suratga", "screenshot")) { sys(9, "Ekran rasmga olinmoqda."); return }
+        if (has(q, "qayerdaman", "qaysi shahardaman", "joylashuvim")) { where(); return }
+        if (has(q, "namoz", "bomdod", "peshin vaqti", "xufton", "намаз")) { prayer(q); return }
+        if (has(q, "dollar", "yevro", "rubl", "valyuta", "kurs", "доллар")) { currency(q); return }
         // 4. Taymer
         if (has(q, "taymer", "таймер", "uyg'ot", "eslat", "budilnik") && has(q, "bekor", "o'chir")) { cancelTimers(); return }
         val unit = when { has(q, "soniya", "sekund") -> 1L; has(q, "daqiqa", "minut") -> 60L; has(q, "soat") && has(q, "taymer", "keyin", "uyg'ot", "eslat") -> 3600L; else -> 0L }
@@ -91,8 +112,9 @@ class Commands(private val ctx: Context, private val say: (String) -> Unit) {
         calc(q)?.let { say(it); return }
         // 8. Ob-havo, vaqt, sana, batareya
         if (has(q, "ob-havo", "ob havo", "obhavo", "havo qanday", "harorat", "погода")) { weather(q); return }
-        if (has(q, "soat nechi", "vaqt qancha", "necha bo'ldi", "soat necha", "qancha vaqt", "который час")) {
-            val c = Calendar.getInstance(); say("Hozir soat ${c.get(Calendar.HOUR_OF_DAY)} dan ${c.get(Calendar.MINUTE)} daqiqa o'tdi."); return
+        if ((has(q, "soat") && has(q, "nech", "ayt", "qancha", "bo'ldi", "necha")) || has(q, "vaqt qancha", "hozir vaqt", "qancha vaqt", "который час")) {
+            val c = Calendar.getInstance(); val hh = c.get(Calendar.HOUR_OF_DAY); val mm = c.get(Calendar.MINUTE)
+            say(if (mm == 0) "Hozir soat $hh roppa-rosa." else "Hozir soat $hh dan $mm daqiqa o'tdi."); return
         }
         if (has(q, "bugun nechanchi", "bugun qaysi", "sana", "bugun hafta", "qanaqa kun", "bugungi kun", "какое число")) {
             val c = Calendar.getInstance()
@@ -228,7 +250,7 @@ class Commands(private val ctx: Context, private val say: (String) -> Unit) {
         val qt = toks(name); var best: Pair<String, String>? = null; var bs = 0
         for (c in contacts()) {
             var s = 0
-            for (ct in toks(norm(c.first))) for (t in qt) {
+            for (ct in toks(norm(latin(c.first)))) for (t in qt) {
                 s += when {
                     t == ct -> 3
                     ct.length >= 3 && t.startsWith(ct) -> 2
@@ -240,28 +262,43 @@ class Commands(private val ctx: Context, private val say: (String) -> Unit) {
         }
         return best
     }
+    private fun latin(s: String): String {
+        val m = mapOf('а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d", 'е' to "e", 'ё' to "yo", 'ж' to "j", 'з' to "z", 'и' to "i", 'й' to "y",
+            'к' to "k", 'л' to "l", 'м' to "m", 'н' to "n", 'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t", 'у' to "u", 'ф' to "f", 'х' to "x",
+            'ц' to "s", 'ч' to "ch", 'ш' to "sh", 'ъ' to "'", 'ы' to "i", 'э' to "e", 'ю' to "yu", 'я' to "ya", 'қ' to "q", 'ғ' to "g'", 'ҳ' to "h", 'ў' to "o'")
+        val sb = StringBuilder()
+        for (ch in s) sb.append(m[ch.lowercaseChar()] ?: ch.toString())
+        return sb.toString()
+    }
     private fun intl(n: String): String {
         val d = n.replace(Regex("[^0-9]"), "")
         return if (n.trim().startsWith("+")) d else if (d.length == 9) "998$d" else d
     }
 
     private fun doCall(q: String) {
-        val rest = toks(q).filter { it !in STOP }
+        val rest = toks(q).filter { !isStop(it) }
         if (rest.isEmpty()) { pending = "call"; say("Kimga qo'ng'iroq qilay?"); return }
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) { say("Kontaktlarga ruxsat berilmagan. Ilovada birinchi tugmani bosib ruxsat bering."); return }
         val c = findContact(rest.joinToString(" "))
         if (c == null) { say("${rest.joinToString(" ")} ismli kontaktni topa olmadim."); return }
         say("${c.first}ga qo'ng'iroq qilyapman.")
         val granted = ctx.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-        later(1300) { go(Intent(if (granted) Intent.ACTION_CALL else Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(c.second.replace(" ", ""))))) }
+        val num = c.second.replace(Regex("[^0-9+*#]"), "")
+        later(1300) {
+            if (!granted) { go(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(num)))) }
+            else try { (ctx.getSystemService(Context.TELECOM_SERVICE) as TelecomManager).placeCall(Uri.fromParts("tel", num, null), null) }
+            catch (e: Exception) { go(Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(num)))) }
+        }
     }
 
     private fun doTelegram(q: String) {
-        val rest = toks(q).filter { it !in STOP }
+        val rest = toks(q).filter { !isStop(it) }
         if (rest.isEmpty()) {
             say("Telegram ochilmoqda.")
             later(900) { if (!go(Intent(Intent.ACTION_VIEW, Uri.parse("tg://")))) say("Telegram o'rnatilmagan ko'rinadi.") }
             return
         }
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) { say("Kontaktlarga ruxsat berilmagan. Ilovada birinchi tugmani bosib ruxsat bering."); return }
         val c = findContact(rest.joinToString(" "))
         if (c == null) {
             say("${rest.joinToString(" ")} ismli kontaktni topa olmadim, Telegramni ochaman.")
@@ -314,18 +351,84 @@ class Commands(private val ctx: Context, private val say: (String) -> Unit) {
         0 -> "ochiq osmon"; 1, 2 -> "biroz bulutli"; 3 -> "bulutli"; 45, 48 -> "tumanli"; in 51..57 -> "mayda yomg'ir"; in 61..67 -> "yomg'irli"
         in 71..77 -> "qor yog'yapti"; in 80..82 -> "jala"; 85, 86 -> "qor"; in 95..99 -> "momaqaldiroq"; else -> "o'zgaruvchan"
     }
+    private fun hasLoc() = ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+        ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private fun myLoc(): Pair<Double, Double>? {
+        if (!hasLoc()) return null
+        return try {
+            val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            var best: android.location.Location? = null
+            for (p in lm.getProviders(true)) { val l = lm.getLastKnownLocation(p) ?: continue; if (best == null || l.time > best.time) best = l }
+            best?.let { Pair(it.latitude, it.longitude) }
+        } catch (e: Exception) { null }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun cityName(lat: Double, lon: Double): String? = try {
+        Geocoder(ctx, java.util.Locale("uz")).getFromLocation(lat, lon, 1)?.firstOrNull()?.let { it.locality ?: it.subAdminArea ?: it.adminArea }
+    } catch (e: Exception) { null }
+
+    /** So'ralgan shahar → saqlangan shahar → joriy joylashuv → Toshkent (Thread ichida chaqiring) */
+    private fun place(q: String): Triple<Double, Double, String> {
+        CITIES.firstOrNull { q.contains(it.first) }?.let { return Triple(it.second.first, it.second.second, it.first.replaceFirstChar { c -> c.uppercase() }) }
+        myLoc()?.let { return Triple(it.first, it.second, cityName(it.first, it.second) ?: "Joylashuvingiz") }
+        val saved = prefs.getString("city", "") ?: ""
+        CITIES.firstOrNull { saved.isNotEmpty() && saved.contains(it.first.take(5)) }?.let { return Triple(it.second.first, it.second.second, it.first.replaceFirstChar { c -> c.uppercase() }) }
+        return Triple(CITIES[0].second.first, CITIES[0].second.second, "Toshkent")
+    }
+
     private fun weather(q: String) {
-        val city = CITIES.firstOrNull { q.contains(it.first) } ?: CITIES[0]
         Thread {
             try {
-                val u = "https://api.open-meteo.com/v1/forecast?latitude=${city.second.first}&longitude=${city.second.second}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=auto"
+                val pl = place(q)
+                val u = "https://api.open-meteo.com/v1/forecast?latitude=${pl.first}&longitude=${pl.second}&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&timezone=auto"
                 val j = JSONObject(http(u, null, null)).getJSONObject("current")
                 val t = Math.round(j.getDouble("temperature_2m")).toInt(); val f = Math.round(j.getDouble("apparent_temperature")).toInt()
                 val ts = if (t < 0) "minus ${-t}" else "$t"
-                val nm = city.first.replaceFirstChar { it.uppercase() }
-                say("$nm da hozir $ts daraja, ${wdesc(j.getInt("weather_code"))}. His qilinishi $f daraja.")
+                say("${pl.third} uchun ob-havo: hozir $ts daraja, ${wdesc(j.getInt("weather_code"))}. His qilinishi $f daraja.")
             } catch (e: Exception) { say("Ob-havoni ololmadim, internetni tekshiring.") }
         }.start()
+    }
+
+    private fun where() {
+        Thread {
+            val l = myLoc()
+            if (l == null) say("Joylashuvni aniqlay olmadim. Joylashuv ruxsatini bering va telefonda joylashuvni yoqing.")
+            else say("Siz ${cityName(l.first, l.second) ?: "noma'lum joy"} atrofidasiz.")
+        }.start()
+    }
+
+    private fun prayer(q: String) {
+        Thread {
+            try {
+                val pl = place(q)
+                val j = JSONObject(http("https://api.aladhan.com/v1/timings?latitude=${pl.first}&longitude=${pl.second}&method=3&school=1", null, null)).getJSONObject("data").getJSONObject("timings")
+                fun t(k: String) = j.getString(k).take(5)
+                say("${pl.third} uchun namoz vaqtlari, taxminiy: bomdod ${t("Fajr")}, peshin ${t("Dhuhr")}, asr ${t("Asr")}, shom ${t("Maghrib")}, xufton ${t("Isha")}.")
+            } catch (e: Exception) { say("Namoz vaqtini ololmadim, internetni tekshiring.") }
+        }.start()
+    }
+
+    private fun currency(q: String) {
+        val cur = if (has(q, "yevro", "euro", "евро")) "EUR" else if (has(q, "rubl", "рубл")) "RUB" else "USD"
+        Thread {
+            try {
+                val v = JSONObject(http("https://open.er-api.com/v6/latest/$cur", null, null)).getJSONObject("rates").getDouble("UZS")
+                val unit = if (cur == "RUB") 100 else 1
+                say("$unit $cur taxminan ${Math.round(v * unit)} so'm. Bu bozor kursi, bank kursidan farq qilishi mumkin.")
+            } catch (e: Exception) { say("Kursni ololmadim, internetni tekshiring.") }
+        }.start()
+    }
+
+    private fun alarm(q: String) {
+        val ns = Regex("\\d+").findAll(q).map { it.value.toInt() }.toList()
+        if (ns.isEmpty()) { say("Vaqtni raqam bilan ayting, masalan: budilnik 7 30 ga qo'y."); return }
+        var hh = ns[0]; val mi = if (ns.size > 1) ns[1] else 0
+        if (hh < 12 && has(q, "kechqurun", "tushdan keyin", "kechasi")) hh += 12
+        if (hh > 23 || mi > 59) { say("Vaqtni tushunmadim."); return }
+        say("Budilnik $hh soat $mi daqiqaga qo'yildi.")
+        later(1200) { go(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, hh).putExtra(AlarmClock.EXTRA_MINUTES, mi).putExtra(AlarmClock.EXTRA_SKIP_UI, true)) }
     }
 
     private fun http(url: String, body: String?, key: String?): String {
@@ -341,14 +444,14 @@ class Commands(private val ctx: Context, private val say: (String) -> Unit) {
 
     /* ---------- Savollarga javob (Gemini) ---------- */
     private fun askAI(text: String) {
-        val key = prefs.getString("ai", "") ?: ""
+        val key = Keys.ai(prefs)
         if (key.isEmpty()) {
             say(if (aiHinted) "Tushunmadim." else "Tushunmadim. Savollarga javob berishim uchun ilovada AI kalitini kiriting.")
             aiHinted = true; return
         }
         Thread {
             try {
-                val sys = "Sen ${bot()} ismli, ${user()}ning telefonidagi ovozli yordamchisan. Javobing juda qisqa (1-3 gap), og'zaki nutqqa mos bo'lsin; markdown, yulduzcha va ro'yxat ishlatma. Foydalanuvchi qaysi tilda so'rasa shu tilda javob ber, odatda o'zbekcha."
+                val sys = "Sen ${bot()} ismli, ${user()}ning telefonidagi ovozli yordamchisan. Javobing juda qisqa (1-3 gap), og'zaki nutqqa mos bo'lsin; markdown, yulduzcha va ro'yxat ishlatma. Foydalanuvchi o'zbekcha so'rasa, DOIM o'zbek tilida (lotin yozuvida) javob ber, hech qachon ruschaga yoki inglizchaga o'tma. Faqat foydalanuvchi boshqa tilda so'rasagina o'sha tilda javob ber."
                 val contents = JSONArray()
                 hist.takeLast(8).forEach { contents.put(JSONObject().put("role", it.first).put("parts", JSONArray().put(JSONObject().put("text", it.second)))) }
                 contents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", text))))

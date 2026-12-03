@@ -9,6 +9,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.media.MediaPlayer
+import android.widget.Toast
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -33,6 +39,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
     private var speaking = false
     private var recognizing = false
     private var awakeUntil = 0L
+    private var player: MediaPlayer? = null
     private var lastTxt = ""
     private var lastAt = 0L
     private lateinit var overlay: Overlay
@@ -69,6 +76,7 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
         running = false
         h.removeCallbacksAndMessages(null)
         try { sr?.destroy() } catch (e: Exception) {}
+        stopPlayer()
         tts?.shutdown()
         overlay.remove()
         muteBeeps(false)
@@ -105,12 +113,64 @@ class ListenService : Service(), RecognitionListener, TextToSpeech.OnInitListene
 
     private fun speak(text: String) {
         overlay.show(text)
-        if (!ttsReady) { queued = text; return }
         speaking = true
         try { sr?.cancel() } catch (e: Exception) {}
         recognizing = false
+        val key = Keys.el(prefs)
+        if (key.isNotEmpty()) {
+            stopPlayer(); tts?.stop()
+            Thread {
+                var err = ""
+                val f = elevenFetch(text.take(600), key) { err = it }
+                h.post {
+                    if (!running) return@post
+                    if (f != null) play(f)
+                    else { Toast.makeText(applicationContext, "ElevenLabs ishlamadi: $err", Toast.LENGTH_LONG).show(); systemSpeak(text) }
+                }
+            }.start()
+            return
+        }
+        systemSpeak(text)
+    }
+
+    private fun systemSpeak(text: String) {
+        if (!ttsReady) { queued = text; return }
         val t = if (useCyr) toCyr(text) else text
         tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "u" + System.nanoTime())
+    }
+
+    private fun elevenFetch(text: String, key: String, onErr: (String) -> Unit): File? {
+        try {
+            val voice = Keys.voice(prefs)
+            val c = URL("https://api.elevenlabs.io/v1/text-to-speech/$voice?output_format=mp3_44100_64").openConnection() as HttpURLConnection
+            c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 10000; c.readTimeout = 30000
+            c.setRequestProperty("xi-api-key", key); c.setRequestProperty("Content-Type", "application/json")
+            val body = JSONObject().put("text", text).put("model_id", "eleven_v3")
+            if (!Regex("[а-яА-ЯёЁ]").containsMatchIn(text)) body.put("language_code", "uz")
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            if (c.responseCode != 200) {
+                onErr("${c.responseCode} " + (c.errorStream?.bufferedReader()?.readText() ?: "").take(160)); return null
+            }
+            val f = File(cacheDir, "s" + System.nanoTime() + ".mp3")
+            c.inputStream.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+            return f
+        } catch (e: Exception) { onErr(e.javaClass.simpleName); return null }
+    }
+
+    private fun play(f: File) {
+        try {
+            stopPlayer()
+            val mp = MediaPlayer(); player = mp
+            mp.setDataSource(f.absolutePath)
+            mp.setOnCompletionListener { m -> try { m.release() } catch (e: Exception) {}; player = null; f.delete(); afterSpeak() }
+            mp.setOnErrorListener { m, _, _ -> try { m.release() } catch (e: Exception) {}; player = null; f.delete(); afterSpeak(); true }
+            mp.prepare(); mp.start()
+        } catch (e: Exception) { afterSpeak() }
+    }
+
+    private fun stopPlayer() {
+        player?.let { try { it.stop(); it.release() } catch (e: Exception) {} }
+        player = null
     }
 
     private fun afterSpeak() = h.post {
